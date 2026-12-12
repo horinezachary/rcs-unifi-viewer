@@ -27,6 +27,8 @@ Machine, Cloud Gateway, Cloud Key, UniFi OS Server) or a self-hosted UniFi Netwo
 - **Larger Stream Decks** (XL 8×4, Stream Deck + XL 9×4, on controllers from 0.21.0): the five view
   keys stay on the top row and every other key lists devices, trunks or networks; in Switches the rows
   above the bottom one are VLANs, and the bottom row ends with REVERT and SAVE.
+- **Rack lights** (on controllers from 0.27.0): gateways, switches and consoles such as a UNVR, by MAC, to place on
+  the rack in the web view: online good, offline critical, anything else (or no answer from the controller) warning.
 - **Setup**: controller address, port and site on the panel; the sign-in (an API key, or a local
   admin's username and password) in the web view.
 

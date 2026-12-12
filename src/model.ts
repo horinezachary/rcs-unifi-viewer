@@ -1,6 +1,8 @@
 // What the module shows, made from the UniFi Network API's raw records. Everything here is read
 // from the controller on every poll and kept only in memory: none of it is saved.
 
+import type { RackObject, RackStatus } from '@rcs/module-sdk';
+
 export type DeviceState = 'online' | 'offline' | 'pending' | 'adopting' | 'provisioning' | 'upgrading' | 'unknown';
 export type DeviceKind = 'gateway' | 'switch' | 'ap' | 'other';
 
@@ -262,6 +264,31 @@ function parseUplink(u: Raw | undefined, ports: Port[]): Uplink | null {
     rx: num(u['rx_bytes-r']) * 8,
     tx: num(u['tx_bytes-r']) * 8
   };
+}
+
+const RACK_STATUS: Record<DeviceState, RackStatus> = {
+  online: 'good',
+  offline: 'critical',
+  pending: 'warning',
+  adopting: 'warning',
+  provisioning: 'warning',
+  upgrading: 'warning',
+  unknown: 'warning'
+};
+
+/**
+ * What the unit's rack lights show: gateways, switches and other consoles (UNVR, Cloud Key), waiting
+ * ones too, by MAC so the operator's placement survives restarts. Access points are left out: they
+ * hang on ceilings, not in racks. When the controller does not answer, every device is a warning:
+ * its state is unknown, not known to be down. Sizes are left to the operator.
+ */
+export function rackObjects(devices: Device[], reachable: boolean): RackObject[] {
+  // The host's limits as literals: a unit's older SDK does not export them.
+  return devices
+    .filter((d) => d.kind !== 'ap' && d.mac)
+    .sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind]) // past 64, gateways and switches stay
+    .slice(0, 64)
+    .map((d) => ({ id: d.mac.slice(0, 64), label: [...d.name].slice(0, 40).join(''), status: reachable ? RACK_STATUS[d.state] : 'warning' }));
 }
 
 /** 100 Mb/s and below, up to 1G, up to 2.5G, up to 10G, and above. */

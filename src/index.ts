@@ -24,7 +24,7 @@ import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { defineModule, type Ctx, type KeySetParams } from '@rcs/module-sdk';
 import { UnifiClient, type Credentials } from './client.js';
-import { emptyView, trunkTree, wifiQrText, type Device, type NetworkView, type SpeedTier, type Trunk } from './model.js';
+import { emptyView, rackObjects, trunkTree, wifiQrText, type Device, type NetworkView, type SpeedTier, type Trunk } from './model.js';
 import { qrRows } from './qr.js';
 
 export interface State {
@@ -108,6 +108,10 @@ interface Runtime {
   creds: Credentials;
   /** The controller took a fifth strip icon, for Trunks. */
   trunksIcon: boolean;
+  /** The rack objects last sent, as JSON, so an unchanged list is not sent on every poll. */
+  rackSent: string;
+  /** A rack.set failed and was logged: log no more until one succeeds. */
+  rackWarned: boolean;
   ctx: C;
 }
 let rt: Runtime | null = null;
@@ -389,7 +393,30 @@ function keyFaces(ctx: C): KeySetParams[] {
   return faces;
 }
 
+/**
+ * Tells the unit's rack lights how the gateways and switches are doing, only when that changes.
+ * Nothing goes before the first device read. Controllers before 0.27.0 have no ctx.rack.
+ */
+function reportRack(ctx: C): void {
+  const r = rt;
+  if (!r) return;
+  const list = rackObjects(view().devices, ready());
+  const json = JSON.stringify(list);
+  if (json === r.rackSent) return;
+  r.rackSent = json;
+  ctx.rack?.set(list).then(
+    () => (r.rackWarned = false),
+    (e) => {
+      if (r.rackSent === json) r.rackSent = ''; // not shown: try again on the next poll
+      if (r.rackWarned) return;
+      r.rackWarned = true;
+      quiet(ctx.log('warning', `Rack lights not updated: ${e?.message ?? e}`));
+    }
+  );
+}
+
 export async function draw(ctx: C, clientId?: string): Promise<void> {
+  reportRack(ctx);
   if (!clientId) await ctx.keys.setMany(keyFaces(ctx));
   await ctx.ui.send(snapshot(ctx), clientId);
 }
@@ -584,7 +611,7 @@ export default defineModule<State, Config>({
   async start(ctx) {
     rt?.client?.stop();
     const none: Credentials = {};
-    const r: Runtime = (rt = { client: null, view: 'overview', pending: new Map(), vlanPage: 0, creds: none, trunksIcon: false, ctx });
+    const r: Runtime = (rt = { client: null, view: 'overview', pending: new Map(), vlanPage: 0, creds: none, trunksIcon: false, rackSent: '[]', rackWarned: false, ctx });
     const saved = await loadCreds(ctx);
     if (r.creds === none) r.creds = saved; // unless a new sign-in came in meanwhile
     await ctx.state.init({ sw: '', selPort: 1, ssid: '' });

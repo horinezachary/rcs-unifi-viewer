@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { UnifiClient } from '../src/client.js';
 import mod, { KEY, type Config, type State } from '../src/index.js';
 import { MockUnifi, type MockOptions } from '../src/mock.js';
-import { findTrunks, trunkTree, nativeNetwork, parseDevices, parseHealth, parseNetworks, speedTier, wifiQrText } from '../src/model.js';
+import { findTrunks, trunkTree, nativeNetwork, parseDevices, parseHealth, parseNetworks, rackObjects, speedTier, wifiQrText, type Device } from '../src/model.js';
 import { qrRows } from '../src/qr.js';
 
 let mock: MockUnifi | null = null;
@@ -141,6 +141,37 @@ describe('model', () => {
     expect(rows.length).toBeGreaterThanOrEqual(21);
     expect(rows.every((r) => r.length === rows.length && /^[01]+$/.test(r))).toBe(true);
     expect(rows[0]!.slice(0, 7)).toBe('1111111'); // finder pattern
+  });
+
+  it('makes rack objects of gateways, switches and consoles by MAC, all warnings when the controller does not answer', () => {
+    const devices = parseDevices(
+      [
+        { mac: 'aa:01', name: 'SW-Core', type: 'usw', state: 1 },
+        { mac: 'aa:02', name: 'Gateway', type: 'udm', state: 4 },
+        { mac: 'aa:03', name: 'UNVR', type: 'unvr', state: 0 },
+        { mac: 'aa:04', name: 'AP Lobby', type: 'uap', state: 1 },
+        { mac: 'aa:05', model_name: 'Switch Flex Mini', type: 'usw', state: 1, adopted: false },
+        { mac: 'aa:06', name: 'Cloud Key', type: 'uck', state: 99 }
+      ],
+      [],
+      [],
+      []
+    );
+    expect(rackObjects(devices, true)).toEqual([
+      { id: 'aa:02', label: 'Gateway', status: 'warning' }, // upgrading
+      { id: 'aa:01', label: 'SW-Core', status: 'good' },
+      { id: 'aa:05', label: 'Switch Flex Mini', status: 'warning' }, // waiting to be adopted
+      { id: 'aa:06', label: 'Cloud Key', status: 'warning' }, // a state code it does not know
+      { id: 'aa:03', label: 'UNVR', status: 'critical' }
+    ]);
+    expect(rackObjects(devices, false).map((o) => o.status)).toEqual(Array(5).fill('warning'));
+    expect(rackObjects([{ ...devices[0]!, mac: 'm'.repeat(70), name: 'x'.repeat(50) }], true)[0]).toMatchObject({ id: 'm'.repeat(64), label: 'x'.repeat(40) });
+    // At most 64: gateways first, then switches, then the rest.
+    const many = Array.from({ length: 70 }, (_, i): Device => ({ ...devices[0]!, mac: `m${i}`, kind: i < 10 ? 'other' : i < 68 ? 'switch' : 'gateway' }));
+    const capped = rackObjects(many, true).map((o) => o.id);
+    expect(capped).toHaveLength(64);
+    expect(capped.slice(0, 2)).toEqual(['m68', 'm69']);
+    expect(capped.slice(60)).toEqual(['m0', 'm1', 'm2', 'm3']);
   });
 });
 
@@ -394,6 +425,38 @@ describe('module', () => {
     await sim!.press(5, { holdMs: 750 });
     await until(() => changes().length === 1);
     expect(changes()[0]).toMatchObject({ method: 'POST', body: { cmd: 'adopt', mac: 'f4:e2:c6:1a:09:3b' } });
+  });
+
+  it('reports gateways and switches to the rack lights, as warnings once the controller stops answering', async () => {
+    const port = await startMock();
+    await startModule(port);
+    await until(() => sim!.rack.length > 0);
+    expect(sim!.rack).toEqual([
+      { id: '70:a7:41:00:00:01', label: 'Gateway', status: 'good' },
+      { id: '70:a7:41:00:00:02', label: 'SW-Core', status: 'good' },
+      { id: '70:a7:41:00:00:04', label: 'SW-FOH', status: 'good' },
+      { id: '70:a7:41:00:00:03', label: 'SW-Stage', status: 'good' },
+      { id: 'f4:e2:c6:1a:09:3b', label: 'Switch Flex Mini', status: 'warning' }
+    ]);
+    const sent = sim!.rack;
+    await sim!.press(KEY.SWITCHES); // redraws everything, but the list is the same
+    expect(sim!.rack).toBe(sent);
+    await mock!.close();
+    mock = null;
+    await until(() => sim!.rack !== sent, 8000); // the next health poll, within 5 s
+    expect(sim!.rack).toEqual(sent.map((o) => ({ ...o, status: 'warning' })));
+    expect(sim!.errors).toEqual([]);
+  });
+
+  it('logs one warning, not one per poll, when the unit refuses the rack objects', async () => {
+    const port = await startMock();
+    mock!.devices.push({ ...mock!.devices[0], _id: 'gw2' }); // the same MAC twice is refused
+    await startModule(port);
+    await sim!.press(KEY.SWITCHES);
+    await sim!.press(KEY.OVERVIEW);
+    expect(sim!.rack).toEqual([]);
+    expect(sim!.logs.filter((l) => l.level === 'warning').map((l) => l.text)).toEqual([expect.stringMatching(/^Rack lights not updated/)]);
+    expect(sim!.errors).toEqual([]);
   });
 
   it('shows a Wi-Fi password only after the PIN, and only to the client that asked', async () => {
